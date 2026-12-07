@@ -188,6 +188,11 @@
               <span>ربط لايف</span>
             </button>
 
+            <button id="notifPermBtn" onclick="requestNotifPermission()" class="bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-600 text-xs md:text-sm font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer">
+              <span>🔔</span>
+              <span id="notifPermLabel">تفعيل الإشعارات</span>
+            </button>
+
             <button id="soundToggleBtn" onclick="toggleSound()" class="bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-slate-600 text-xs md:text-sm font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer">
               <span id="soundIcon">🔊</span>
               <span id="soundLabel">الصوت مفعل</span>
@@ -1210,28 +1215,148 @@
       applySessionUI();
     }
 
-    function playAlertSound(isRed = true) {
+    let sirenTimer = null;
+    let activeAudioCtx = null;
+
+    function playSingleSirenCycle(isRed = true) {
       if (!soundEnabled) return;
       try {
         const AudioCtx = window.AudioContext || window.webkitAudioContext;
-        const ctx = new AudioCtx();
+        if (!activeAudioCtx || activeAudioCtx.state === "closed") {
+          activeAudioCtx = new AudioCtx();
+        }
+        if (activeAudioCtx.state === "suspended") {
+          activeAudioCtx.resume();
+        }
+        const ctx = activeAudioCtx;
         const now = ctx.currentTime;
-        const osc = ctx.createOscillator();
+
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
         const gain = ctx.createGain();
-        osc.type = isRed ? "sawtooth" : "triangle";
-        osc.frequency.setValueAtTime(isRed ? 880 : 620, now);
-        osc.frequency.setValueAtTime(isRed ? 660 : 480, now + 0.18);
-        gain.gain.setValueAtTime(0.15, now);
-        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
-        osc.connect(gain);
+
+        osc1.type = "sawtooth";
+        osc2.type = "square";
+
+        const highFreq = isRed ? 1150 : 840;
+        const lowFreq = isRed ? 680 : 520;
+
+        for (let i = 0; i < 4; i++) {
+          const t = now + i * 0.45;
+          osc1.frequency.setValueAtTime(highFreq, t);
+          osc1.frequency.linearRampToValueAtTime(lowFreq, t + 0.22);
+          osc1.frequency.linearRampToValueAtTime(highFreq, t + 0.44);
+
+          osc2.frequency.setValueAtTime(highFreq + 18, t);
+          osc2.frequency.linearRampToValueAtTime(lowFreq + 14, t + 0.22);
+          osc2.frequency.linearRampToValueAtTime(highFreq + 18, t + 0.44);
+        }
+
+        gain.gain.setValueAtTime(0.55, now);
+        gain.gain.setValueAtTime(0.55, now + 1.65);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 1.85);
+
+        osc1.connect(gain);
+        osc2.connect(gain);
         gain.connect(ctx.destination);
-        osc.start(now);
-        osc.stop(now + 0.45);
+
+        osc1.start(now);
+        osc2.start(now);
+        osc1.stop(now + 1.85);
+        osc2.stop(now + 1.85);
       } catch (_) {}
+    }
+
+    function playAlertSound(isRed = true) {
+      stopAlertSound();
+      if (navigator.vibrate) {
+        navigator.vibrate([500, 150, 500, 150, 700]);
+      }
+      if (!soundEnabled) return;
+      playSingleSirenCycle(isRed);
+      if (isRed) {
+        sirenTimer = setInterval(() => {
+          if (!soundEnabled) {
+            stopAlertSound();
+            return;
+          }
+          playSingleSirenCycle(true);
+          if (navigator.vibrate) navigator.vibrate([400, 150, 400]);
+        }, 2100);
+      }
+    }
+
+    function stopAlertSound() {
+      if (sirenTimer) {
+        clearInterval(sirenTimer);
+        sirenTimer = null;
+      }
+    }
+
+    window.requestNotifPermission = async function() {
+      if (!("Notification" in window)) {
+        alert("المتصفح لا يدعم إشعارات النظام.");
+        return;
+      }
+      const perm = await Notification.requestPermission();
+      updateNotifButtonUI();
+      if (perm === "granted") {
+        showSystemNotification({
+          id: "test",
+          governorate: "الغرفة المركزية",
+          severity: "أحمر",
+          incidentType: "تم تفعيل إشعارات الطوارئ بنجاح",
+          location: "ستصلك التنبيهات في الخلفية عند ورود أي بلاغ جديد",
+          totalInjuries: 0,
+          deaths: 0
+        });
+      }
+    };
+
+    function updateNotifButtonUI() {
+      const btn = document.getElementById("notifPermBtn");
+      const lbl = document.getElementById("notifPermLabel");
+      if (!btn || !lbl || !("Notification" in window)) return;
+      if (Notification.permission === "granted") {
+        lbl.textContent = "الإشعارات مفعلة";
+        btn.className = "bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700 text-xs md:text-sm font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer";
+      } else if (Notification.permission === "denied") {
+        lbl.textContent = "الإشعارات محظورة";
+        btn.className = "bg-rose-950/80 text-rose-300 border border-rose-700 text-xs md:text-sm font-bold px-3.5 py-2 rounded-xl transition flex items-center gap-1.5 cursor-pointer";
+      } else {
+        lbl.textContent = "تفعيل الإشعارات";
+      }
+    }
+
+    async function showSystemNotification(report) {
+      if (!("Notification" in window) || Notification.permission !== "granted") return;
+      const title = `🚨 بلاغ طوارئ (${report.severity}) — ${report.governorate}`;
+      const body = `${report.incidentType} | ${report.location}`;
+      const targetUrl = report.id === "test" ? "./index.html" : buildReportPageUrl(report.id);
+
+      try {
+        if ("serviceWorker" in navigator) {
+          const reg = await navigator.serviceWorker.ready;
+          await reg.showNotification(title, {
+            body,
+            icon: "./icons/icon-192.png",
+            badge: "./icons/icon-192.png",
+            tag: "emergency-" + report.id,
+            renotify: true,
+            requireInteraction: true,
+            vibrate: [500, 200, 500, 200, 700],
+            data: { url: targetUrl }
+          });
+          return;
+        }
+      } catch (_) {}
+
+      new Notification(title, { body, icon: "./icons/icon-192.png" });
     }
 
     window.toggleSound = function() {
       soundEnabled = !soundEnabled;
+      if (!soundEnabled) stopAlertSound();
       document.getElementById("soundIcon").textContent = soundEnabled ? "🔊" : "🔇";
       document.getElementById("soundLabel").textContent = soundEnabled ? "الصوت مفعل" : "الصوت مكتوم";
     };
@@ -1307,10 +1432,12 @@
       document.getElementById("urgentBannerOpenBtn").onclick = () => openReportInNewPage(report.id);
       banner.classList.remove("hidden");
       playAlertSound(report.severity === "أحمر");
+      showSystemNotification(report);
     }
 
     window.dismissUrgentBanner = function() {
       document.getElementById("urgentBanner").classList.add("hidden");
+      stopAlertSound();
     };
 
     function loadLocalReports() {
@@ -1774,6 +1901,7 @@
       resetHospitalRows();
       updateCaseCategoryLabels();
       restoreSession();
+      updateNotifButtonUI();
       renderAll();
       if (savedFb) {
         try {

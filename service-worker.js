@@ -1,4 +1,4 @@
-const CACHE_NAME = 'mohp-emergency-v1';
+const CACHE_NAME = 'mohp-emergency-v2';
 const STATIC_ASSETS = [
   './',
   './index.html',
@@ -48,5 +48,51 @@ self.addEventListener('fetch', (event) => {
 
   event.respondWith(
     caches.match(req).then((cached) => cached || fetch(req))
+  );
+});
+
+// استقبال إشعارات الدفع في الخلفية (عند ربط Firebase Cloud Messaging)
+self.addEventListener('push', (event) => {
+  let data = {
+    title: '🚨 بلاغ طوارئ عاجل',
+    body: 'ورد بلاغ جديد في منظومة الطوارئ المركزية',
+    url: './index.html'
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      data = { ...data, ...parsed, ...(parsed.notification || {}) };
+    } catch (_) {
+      data.body = event.data.text();
+    }
+  }
+  event.waitUntil(
+    self.registration.showNotification(data.title, {
+      body: data.body,
+      icon: './icons/icon-192.png',
+      badge: './icons/icon-192.png',
+      requireInteraction: true,
+      renotify: true,
+      tag: 'emergency-push',
+      vibrate: [500, 200, 500, 200, 700],
+      data: { url: data.url || './index.html' }
+    })
+  );
+});
+
+// فتح البلاغ مباشرة عند الضغط على الإشعار
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const targetUrl = event.notification.data?.url || './index.html';
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clientList) => {
+      for (const client of clientList) {
+        if ('focus' in client) {
+          client.navigate(targetUrl);
+          return client.focus();
+        }
+      }
+      return clients.openWindow(targetUrl);
+    })
   );
 });
